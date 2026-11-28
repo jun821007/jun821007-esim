@@ -158,28 +158,9 @@ export default function InventoryTable({
         : "";
 
   return (
-    <div className="space-y-8">
-      {/* 批量出貨：先選客人/同行+填名稱，確定後再給網址 */}
-      {selectedIds.size > 0 && (
-        <div className="rounded-xl border-2 border-zinc-300 bg-amber-50 px-4 py-3">
-          <p className="mb-2 text-sm font-medium text-amber-900">
-            已選 <span className="text-lg font-bold">{selectedIds.size}</span> 張
-            · 批量出貨
-          </p>
-          <button
-            type="button"
-            onClick={() => {
-              setMarkModalStep(1);
-              setPendingStatus("CUSTOMER");
-              setPendingCustomerName("");
-              setShipBlock(null);
-              setMarkModalOpen(true);
-            }}
-            className="rounded-full bg-zinc-900 px-4 py-2 text-sm font-medium text-white hover:bg-zinc-800"
-          >
-            批量出貨
-          </button>
-          {markModalOpen && (
+    <div className={selectedIds.size > 0 ? "space-y-8 pb-24" : "space-y-8"}>
+      {/* 批量出貨彈窗：先選客人/同行+填名稱，確定後再給網址 */}
+      {markModalOpen && (
             <div
               className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 px-4"
               onClick={() => {
@@ -431,7 +412,29 @@ export default function InventoryTable({
                 </form>
               </div>
             </div>
-          )}
+      )}
+
+      {/* 勾選後浮在底部，不佔上方版面，卡片位置不會被頂跑 */}
+      {selectedIds.size > 0 && (
+        <div className="fixed inset-x-0 bottom-0 z-40 border-t border-amber-200 bg-amber-50/95 px-4 py-3 shadow-[0_-8px_24px_rgba(0,0,0,0.08)] backdrop-blur">
+          <div className="mx-auto flex max-w-5xl items-center justify-between gap-3">
+            <p className="text-sm font-medium text-amber-900">
+              已選 <span className="text-lg font-bold">{selectedIds.size}</span> 張
+            </p>
+            <button
+              type="button"
+              onClick={() => {
+                setMarkModalStep(1);
+                setPendingStatus("CUSTOMER");
+                setPendingCustomerName("");
+                setShipBlock(null);
+                setMarkModalOpen(true);
+              }}
+              className="rounded-full bg-zinc-900 px-4 py-2 text-sm font-medium text-white hover:bg-zinc-800"
+            >
+              批量出貨
+            </button>
+          </div>
         </div>
       )}
 

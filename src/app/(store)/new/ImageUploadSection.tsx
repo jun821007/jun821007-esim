@@ -34,17 +34,29 @@ export default function ImageUploadSection() {
       </p>
 
       <form key={formKey} action={formAction} className="mt-4 space-y-4">
-        <div className="grid gap-3 sm:grid-cols-2">
-          <div className="space-y-1.5">
-            <label className="block text-xs font-medium text-zinc-600">國家 / 區域</label>
-            <input
-              name="country"
-              type="text"
-              value={country}
-              onChange={(e) => setCountry(e.target.value)}
-              className={inputClass}
-              placeholder="例如：日本、歐洲多國"
-            />
+        <div className="space-y-3">
+          <div className="grid grid-cols-[minmax(0,1fr)_auto] items-end gap-2">
+            <div className="space-y-1.5">
+              <label className="block text-xs font-medium text-zinc-600">國家 / 區域</label>
+              <input
+                name="country"
+                type="text"
+                value={country}
+                onChange={(e) => setCountry(e.target.value)}
+                disabled={isTaiwan}
+                className={`${inputClass} disabled:cursor-not-allowed disabled:bg-zinc-100 disabled:text-zinc-600`}
+                placeholder="例如：日本、歐洲多國"
+              />
+            </div>
+            <label className="flex h-[38px] cursor-pointer items-center gap-2 rounded-lg border border-zinc-200 bg-white px-3 text-sm text-zinc-700">
+              <input
+                type="checkbox"
+                checked={isTaiwan}
+                onChange={(e) => setCountry(e.target.checked ? "台灣" : "")}
+                className="h-4 w-4 accent-zinc-900"
+              />
+              台灣
+            </label>
           </div>
           <div className="space-y-1.5">
             <label className="block text-xs font-medium text-zinc-600">方案名稱</label>
