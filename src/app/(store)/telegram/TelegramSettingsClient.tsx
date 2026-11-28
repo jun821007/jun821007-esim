@@ -1,11 +1,13 @@
 "use client";
 
 import { useState, useTransition } from "react";
-import type { TelegramChatRow } from "@/lib/db";
+import type { SelfServeOrderRow, TelegramChatRow } from "@/lib/db";
+import type { SelfServeSettings } from "@/lib/selfServe/settings";
 import {
   clearTelegramWebhookAction,
   deleteTelegramBindingAction,
   registerTelegramWebhookAction,
+  saveSelfServeSettingsAction,
   saveTelegramBindingAction,
 } from "../telegramActions";
 
@@ -16,6 +18,8 @@ type Props = {
   adminIds: string[];
   webhookUrl: string;
   botUsername: string | null;
+  selfServe: SelfServeSettings;
+  recentOrders: SelfServeOrderRow[];
 };
 
 export default function TelegramSettingsClient({
@@ -25,6 +29,8 @@ export default function TelegramSettingsClient({
   adminIds,
   webhookUrl,
   botUsername,
+  selfServe: initialSelfServe,
+  recentOrders,
 }: Props) {
   const [chats, setChats] = useState(initialChats);
   const [drafts, setDrafts] = useState<Record<string, { customerName: string; enabled: boolean }>>(
@@ -33,6 +39,7 @@ export default function TelegramSettingsClient({
         initialChats.map((c) => [c.chatId, { customerName: c.customerName || "", enabled: c.enabled === 1 }]),
       ),
   );
+  const [ss, setSs] = useState(initialSelfServe);
   const [manualChatId, setManualChatId] = useState("");
   const [manualName, setManualName] = useState("");
   const [notice, setNotice] = useState("");
@@ -62,13 +69,13 @@ export default function TelegramSettingsClient({
         </p>
         <p className="mt-1 text-xs text-zinc-600">出貨店家：{storeLabel}</p>
         <p className="mt-1 text-xs text-zinc-600">
-          管理員 user id：{adminIds.length ? adminIds.join("、") : "尚未設定 TELEGRAM_ADMIN_IDS"}
+          群組管理員 id：{adminIds.length ? adminIds.join("、") : "未設（不影響私訊自助）"}
         </p>
         <p className="mt-1 break-all text-[11px] text-zinc-400">Webhook：{webhookUrl}</p>
         {!enabled && (
           <p className="mt-3 rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-900">
-            請在 Railway 設定 <code>TELEGRAM_BOT_TOKEN</code>、<code>TELEGRAM_ADMIN_IDS</code>（你的
-            Telegram 數字 id，可逗號多個），並確認 <code>APP_URL</code> 是正式網址。
+            請在 Railway 設定 <code>TELEGRAM_BOT_TOKEN</code>，並確認 <code>APP_URL</code>。群組出貨才需要{" "}
+            <code>TELEGRAM_ADMIN_IDS</code>。可選 <code>TRONGRID_API_KEY</code> 提高鏈上查詢額度。
           </p>
         )}
         <div className="mt-3 flex flex-wrap gap-2">
@@ -102,13 +109,113 @@ export default function TelegramSettingsClient({
         {notice && <p className="mt-2 text-xs text-emerald-700">{notice}</p>}
       </section>
 
+      <section className="rounded-2xl border border-amber-200 bg-amber-50/40 p-4 shadow-sm">
+        <h2 className="text-sm font-medium text-zinc-800">半夜自助（私訊收 U）</h2>
+        <p className="mt-1 text-[11px] text-zinc-500">
+          客人私訊 bot → BitoPro 換算 USDT → TRC20 到帳自動出貨 → POS「自助客戶／已收款」
+        </p>
+        <div className="mt-3 grid gap-2 sm:grid-cols-2">
+          <label className="flex items-center gap-2 text-xs text-zinc-700 sm:col-span-2">
+            <input
+              type="checkbox"
+              checked={ss.enabled}
+              onChange={(e) => setSs((p) => ({ ...p, enabled: e.target.checked }))}
+            />
+            啟用自助下單
+          </label>
+          <label className="text-xs text-zinc-600 sm:col-span-2">
+            TRC20 收款地址
+            <input
+              value={ss.trc20Address}
+              onChange={(e) => setSs((p) => ({ ...p, trc20Address: e.target.value.trim() }))}
+              placeholder="T..."
+              className="mt-1 w-full rounded-lg border border-zinc-200 bg-white px-3 py-2 font-mono text-sm"
+            />
+          </label>
+          <label className="text-xs text-zinc-600">
+            台幣單價
+            <input
+              type="number"
+              min={1}
+              value={ss.twdUnit}
+              onChange={(e) => setSs((p) => ({ ...p, twdUnit: Number(e.target.value) || 650 }))}
+              className="mt-1 w-full rounded-lg border border-zinc-200 bg-white px-3 py-2 text-sm"
+            />
+          </label>
+          <label className="text-xs text-zinc-600">
+            付款時限（分）
+            <input
+              type="number"
+              min={10}
+              max={240}
+              value={ss.timeoutMinutes}
+              onChange={(e) => setSs((p) => ({ ...p, timeoutMinutes: Number(e.target.value) || 60 }))}
+              className="mt-1 w-full rounded-lg border border-zinc-200 bg-white px-3 py-2 text-sm"
+            />
+          </label>
+          <label className="text-xs text-zinc-600 sm:col-span-2">
+            匯率加價 %（可 0）
+            <input
+              type="number"
+              min={0}
+              max={20}
+              step={0.1}
+              value={ss.markupPercent}
+              onChange={(e) => setSs((p) => ({ ...p, markupPercent: Number(e.target.value) || 0 }))}
+              className="mt-1 w-full rounded-lg border border-zinc-200 bg-white px-3 py-2 text-sm"
+            />
+          </label>
+        </div>
+        <button
+          type="button"
+          disabled={pending}
+          onClick={() =>
+            startTransition(async () => {
+              const r = await saveSelfServeSettingsAction(ss);
+              if (!r.ok) {
+                setNotice(r.error);
+                return;
+              }
+              setSs(r.settings);
+              setNotice("自助設定已儲存");
+            })
+          }
+          className="mt-3 rounded-full bg-zinc-900 px-4 py-2 text-xs font-medium text-white disabled:opacity-50"
+        >
+          儲存自助設定
+        </button>
+
+        <h3 className="mt-5 text-xs font-medium text-zinc-700">最近自助訂單</h3>
+        {recentOrders.length === 0 ? (
+          <p className="mt-2 text-xs text-zinc-400">尚無訂單</p>
+        ) : (
+          <ul className="mt-2 max-h-64 space-y-2 overflow-y-auto text-[11px] text-zinc-600">
+            {recentOrders.map((o) => (
+              <li key={o.id} className="rounded-lg border border-zinc-100 bg-white px-2 py-1.5">
+                <div className="flex flex-wrap justify-between gap-1">
+                  <span className="font-mono">{o.id}</span>
+                  <span>{o.status}</span>
+                </div>
+                <div>
+                  ×{o.qty}　{o.usdtAmount} USDT　NT${o.twdTotal}
+                  {o.txId ? `　tx:${o.txId.slice(0, 10)}…` : ""}
+                </div>
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
+
       <section className="rounded-2xl border border-zinc-200 bg-white p-4 shadow-sm">
         <h2 className="text-sm font-medium text-zinc-800">怎麼用</h2>
         <ol className="mt-2 list-decimal space-y-1 pl-5 text-xs text-zinc-600">
-          <li>BotFather 建立 bot，把 token 填進 Railway。</li>
-          <li>私訊 bot 任意一句，再把 bot 拉進客人群（建議關閉隱私模式，或一律 @bot）。</li>
-          <li>進群後這裡會出現群組；填「客戶名稱」並儲存（POS 掛帳用這個名字）。</li>
-          <li>你在群裡打 <code>@bot 台灣 1</code> 或 <code>/tw 1</code> → 按「確認出貨」。</li>
+          <li>BotFather 建立 bot，token 填 Railway；註冊 webhook。</li>
+          <li>
+            <strong>自助：</strong>上面填 TRC20 地址、啟用；客人私訊 bot 按 /start 或「台灣 1」。
+          </li>
+          <li>
+            <strong>群組（可選）：</strong>設 TELEGRAM_ADMIN_IDS，bot 進群綁客戶後 /tw 1。
+          </li>
         </ol>
       </section>
 
@@ -143,8 +250,6 @@ export default function TelegramSettingsClient({
                   return;
                 }
                 setNotice("已新增／更新");
-                setManualChatId("");
-                setManualName("");
                 const row: TelegramChatRow = {
                   chatId: manualChatId.trim(),
                   title: null,
@@ -153,6 +258,8 @@ export default function TelegramSettingsClient({
                   createdAt: new Date().toISOString(),
                   updatedAt: new Date().toISOString(),
                 };
+                setManualChatId("");
+                setManualName("");
                 const others = chats.filter((c) => c.chatId !== row.chatId);
                 refreshLocal([row, ...others]);
               })

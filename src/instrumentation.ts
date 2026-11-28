@@ -4,6 +4,13 @@ export async function register() {
   const { startMailWatcher } = await import("./lib/mailImport/watcher");
   startMailWatcher();
 
+  try {
+    const { startSelfServeWatcher } = await import("./lib/selfServe/watcher");
+    startSelfServeWatcher();
+  } catch (err) {
+    console.error("[selfserve] watcher 啟動失敗:", err);
+  }
+
   // Telegram webhook：有 token 且 APP_URL 時自動掛上（也可在後台手動按）
   try {
     const { telegramEnabled, appPublicOrigin, telegramWebhookSecret } = await import(

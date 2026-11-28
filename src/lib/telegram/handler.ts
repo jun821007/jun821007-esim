@@ -2,10 +2,14 @@ import crypto from "node:crypto";
 import {
   createTelegramPending,
   deleteTelegramPending,
+  findSelfServeOrder,
   findTelegramChat,
   findTelegramPending,
   upsertTelegramChat,
 } from "@/lib/db";
+import { checkAndFulfill } from "@/lib/selfServe/fulfill";
+import { createTaiwanSelfServeOrder, formatPaymentMessage } from "@/lib/selfServe/orders";
+import { getSelfServeSettings } from "@/lib/selfServe/settings";
 import {
   tgAnswerCallback,
   tgGetMe,
@@ -31,12 +35,12 @@ async function botUsername(): Promise<string> {
 function parseTaiwanOrder(text: string, botUser: string): { qty: number } | null {
   const cleaned = text
     .replace(new RegExp(`@${botUser}\\b`, "ig"), " ")
-    .replace(/^\/(?:台灣|臺灣|tw)(?:@\w+)?/i, "台灣")
+    .replace(/^\/(?:台灣|臺灣|tw|start)(?:@\w+)?/i, "台灣")
     .replace(/\s+/g, " ")
     .trim();
   const m = cleaned.match(/^(?:台灣|臺灣|tw)\b(?:\s*[xX×*]?\s*(\d+)|\s*(一張|二張|兩張|三張|四張|五張))?$/i);
   if (!m) return null;
-  if (m[1]) return { qty: Math.max(1, Math.min(20, Number(m[1]) || 1)) };
+  if (m[1]) return { qty: Math.max(1, Math.min(5, Number(m[1]) || 1)) };
   const map: Record<string, number> = { 一張: 1, 二張: 2, 兩張: 2, 三張: 3, 四張: 4, 五張: 5 };
   if (m[2]) return { qty: map[m[2]] || 1 };
   return { qty: 1 };
@@ -49,6 +53,85 @@ function messageMentionsBot(msg: TgMessage, botUser: string): boolean {
     return mentions.some((e) => msg.text!.slice(e.offset, e.offset + e.length).toLowerCase() === `@${botUser}`);
   }
   return new RegExp(`@${botUser}\\b`, "i").test(msg.text);
+}
+
+async function sendSelfServeWelcome(chatId: string | number): Promise<void> {
+  const settings = getSelfServeSettings();
+  if (!settings.enabled) {
+    await tgSendMessage(chatId, "自助下單目前關閉，請稍後再試或聯繫客服。");
+    return;
+  }
+  await tgSendMessage(
+    chatId,
+    [
+      "台灣 eSIM 自助下單（USDT TRC20）",
+      `單價約 NT$ ${settings.twdUnit}，依 BitoPro 匯率換算 USDT。`,
+      "選數量後會給收款地址；到帳後自動出貨並私訊連結。",
+      "POS 記帳：自助客戶／已收款。",
+    ].join("\n"),
+    {
+      reply_markup: {
+        inline_keyboard: [
+          [
+            { text: "買 1 張", callback_data: "ss:buy:1" },
+            { text: "買 2 張", callback_data: "ss:buy:2" },
+          ],
+          [{ text: "買 3 張", callback_data: "ss:buy:3" }],
+        ],
+      },
+    },
+  );
+}
+
+async function handlePrivateMessage(msg: TgMessage): Promise<void> {
+  const chatId = String(msg.chat.id);
+  const userId = String(msg.from?.id || "");
+  const text = (msg.text || "").trim();
+  if (!text || !msg.from) return;
+
+  if (/^\/start\b/i.test(text) || /^\/buy\b/i.test(text) || text === "買" || text === "下單") {
+    await sendSelfServeWelcome(chatId);
+    return;
+  }
+
+  const botUser = await botUsername();
+  const parsed = parseTaiwanOrder(text, botUser);
+  if (parsed) {
+    await startSelfServeBuy(chatId, userId, msg.from.username || null, parsed.qty);
+    return;
+  }
+
+  if (/^\/(help|幫助)/i.test(text)) {
+    await tgSendMessage(chatId, "私訊下單：/start 或直接傳「台灣 1」。群組出貨僅管理員可用。");
+    return;
+  }
+
+  await tgSendMessage(chatId, "傳 /start 開始自助購買台灣 eSIM，或傳「台灣 1」。");
+}
+
+async function startSelfServeBuy(
+  chatId: string,
+  userId: string,
+  username: string | null,
+  qty: number,
+): Promise<void> {
+  const created = await createTaiwanSelfServeOrder({ chatId, userId, username, qty });
+  if (!created.ok) {
+    await tgSendMessage(chatId, created.error);
+    return;
+  }
+  const settings = getSelfServeSettings();
+  const order = created.order;
+  await tgSendMessage(chatId, formatPaymentMessage(order, settings.trc20Address, settings.timeoutMinutes), {
+    reply_markup: {
+      inline_keyboard: [
+        [
+          { text: "我已轉帳，立即檢查", callback_data: `ss:check:${order.id}` },
+          { text: "取消訂單", callback_data: `ss:cancel:${order.id}` },
+        ],
+      ],
+    },
+  });
 }
 
 async function handleGroupOrder(msg: TgMessage): Promise<void> {
@@ -66,7 +149,7 @@ async function handleGroupOrder(msg: TgMessage): Promise<void> {
     if (isCommand || messageMentionsBot(msg, botUser)) {
       await tgSendMessage(
         chatId,
-        "第一版只支援台灣。格式：@bot 台灣 1　或　/tw 1",
+        "群組模式：@bot 台灣 1　或　/tw 1（僅管理員）。客人自助請私訊 bot。",
         { reply_to_message_id: msg.message_id },
       );
     }
@@ -74,7 +157,7 @@ async function handleGroupOrder(msg: TgMessage): Promise<void> {
   }
 
   if (!isTelegramAdmin(userId)) {
-    await tgSendMessage(chatId, "只有管理員可以在群裡下單。", {
+    await tgSendMessage(chatId, "群組只有管理員可下單。客人請私訊 bot 自助購買。", {
       reply_to_message_id: msg.message_id,
     });
     return;
@@ -128,8 +211,68 @@ async function handleGroupOrder(msg: TgMessage): Promise<void> {
   );
 }
 
+async function handleSelfServeCallback(cb: TgCallbackQuery): Promise<void> {
+  const data = cb.data || "";
+  const chatId = cb.message?.chat?.id;
+  if (!chatId) {
+    await tgAnswerCallback(cb.id, "找不到對話");
+    return;
+  }
+  const userId = String(cb.from.id);
+  const parts = data.split(":");
+  const action = parts[1];
+  const arg = parts[2];
+
+  if (action === "buy") {
+    const qty = Math.max(1, Math.min(5, Number(arg) || 1));
+    await tgAnswerCallback(cb.id);
+    await startSelfServeBuy(String(chatId), userId, cb.from.username || null, qty);
+    return;
+  }
+
+  if (action === "cancel" && arg) {
+    const order = findSelfServeOrder(arg);
+    if (!order || String(order.chatId) !== String(chatId)) {
+      await tgAnswerCallback(cb.id, "找不到訂單");
+      return;
+    }
+    if (order.status === "pending_payment") {
+      const { updateSelfServeOrder } = await import("@/lib/db");
+      updateSelfServeOrder(arg, { status: "expired", error: "user_cancel" });
+      await tgAnswerCallback(cb.id, "已取消");
+      await tgSendMessage(chatId, `訂單 ${arg} 已取消。`);
+    } else {
+      await tgAnswerCallback(cb.id, "此訂單無法取消");
+    }
+    return;
+  }
+
+  if (action === "check" && arg) {
+    await tgAnswerCallback(cb.id, "正在查鏈…");
+    const result = await checkAndFulfill(arg);
+    if (!result.ok) {
+      await tgSendMessage(chatId, `檢查失敗：${result.error}`);
+      return;
+    }
+    if (!result.matched) {
+      await tgSendMessage(
+        chatId,
+        `尚未對到剛好 ${findSelfServeOrder(arg)?.usdtAmount ?? "?"} USDT 的入帳。請確認 TRC20、金額剛好，或稍後再按檢查（系統也會自動輪詢）。`,
+      );
+    }
+    return;
+  }
+
+  await tgAnswerCallback(cb.id);
+}
+
 async function handleCallback(cb: TgCallbackQuery): Promise<void> {
   const data = cb.data || "";
+  if (data.startsWith("ss:")) {
+    await handleSelfServeCallback(cb);
+    return;
+  }
+
   const chatId = cb.message?.chat?.id;
   if (!chatId) {
     await tgAnswerCallback(cb.id, "找不到群組");
@@ -202,7 +345,7 @@ async function handleMembership(update: NonNullable<TgUpdate["my_chat_member"]>)
     }
     await tgSendMessage(
       chatId,
-      "eSIM 出貨 bot 已進群。請管理員到後台綁定這個群的客戶名稱後，再用 @bot 台灣 1 下單。",
+      "eSIM bot 已進群。管理員綁定客戶後可用群組出貨；客人請私訊 bot 自助購買。",
     ).catch((err) => console.error(LOG, "進群通知失敗", err));
   }
 }
@@ -217,8 +360,14 @@ export async function handleTelegramUpdate(update: TgUpdate): Promise<void> {
       await handleCallback(update.callback_query);
       return;
     }
-    if (update.message?.chat && (update.message.chat.type === "group" || update.message.chat.type === "supergroup")) {
-      await handleGroupOrder(update.message);
+    const msg = update.message;
+    if (!msg?.chat) return;
+    if (msg.chat.type === "private") {
+      await handlePrivateMessage(msg);
+      return;
+    }
+    if (msg.chat.type === "group" || msg.chat.type === "supergroup") {
+      await handleGroupOrder(msg);
     }
   } catch (err) {
     console.error(LOG, "處理更新失敗", err);

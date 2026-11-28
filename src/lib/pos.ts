@@ -92,13 +92,20 @@ export async function revertEsimInPos(esimId: number, orderId: string): Promise<
 export async function sendShipmentToPos(
   esims: EsimRow[],
   customer: string,
+  opts?: { person?: string; payMethod?: "credit" | "usdt" | "cash" },
 ): Promise<{ orderId: string; needsPrice: number }> {
   const [presets, bindings] = [await fetchPosPresets(), getPosBindings()];
   const orderId = posOrderIdFor(esims);
   const items = esims.map((e) => resolveShipItem(e, bindings, presets));
+  const person = opts?.person?.trim() || "eSIM後台";
+  const body: Record<string, unknown> = { orderId, customer, person, items };
+  if (opts?.payMethod && opts.payMethod !== "credit") {
+    body.payMethod = opts.payMethod;
+    if (opts.payMethod === "usdt") body.paid = true;
+  }
   await posFetch("/esim-ship", {
     method: "POST",
-    body: JSON.stringify({ orderId, customer, person: "eSIM後台", items }),
+    body: JSON.stringify(body),
   });
   return { orderId, needsPrice: items.filter((i) => i.needsPrice).length };
 }

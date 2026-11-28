@@ -26,8 +26,9 @@ export function isTelegramAdmin(userId: string | number | undefined | null): boo
   return admins.has(String(userId));
 }
 
+/** 有 bot token 即可收 webhook（自助私訊不需 admin；群組出貨仍要 TELEGRAM_ADMIN_IDS） */
 export function telegramEnabled(): boolean {
-  return Boolean(telegramBotToken() && telegramAdminIds().size > 0);
+  return Boolean(telegramBotToken());
 }
 
 /** 出貨用的店家：跟 POS 同一間，否則取第一間 */

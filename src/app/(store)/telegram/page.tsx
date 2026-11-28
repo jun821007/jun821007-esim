@@ -14,7 +14,7 @@ export default async function TelegramSettingsPage() {
           <div>
             <h1 className="text-2xl font-semibold tracking-tight">Telegram 出貨</h1>
             <p className="mt-1 text-sm text-zinc-500">
-              把 bot 拉進客人群，在這裡綁客戶名稱。只有管理員可下單，第一版只出台灣，確認後出貨並掛 POS。
+              私訊自助收 U（BitoPro 計價、自動對帳出貨），以及可選的群組管理員出貨。
             </p>
           </div>
           <Link

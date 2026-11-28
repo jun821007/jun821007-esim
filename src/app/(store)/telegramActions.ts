@@ -3,10 +3,17 @@
 import { revalidatePath } from "next/cache";
 import {
   deleteTelegramChat,
+  listRecentSelfServeOrders,
   listTelegramChats,
   saveTelegramChatBinding,
+  type SelfServeOrderRow,
   type TelegramChatRow,
 } from "@/lib/db";
+import {
+  getSelfServeSettings,
+  saveSelfServeSettings,
+  type SelfServeSettings,
+} from "@/lib/selfServe/settings";
 import { getSession } from "@/lib/session";
 import {
   appPublicOrigin,
@@ -29,6 +36,8 @@ export async function loadTelegramPageData(): Promise<{
   adminIds: string[];
   webhookUrl: string;
   botUsername: string | null;
+  selfServe: SelfServeSettings;
+  recentOrders: SelfServeOrderRow[];
 }> {
   await requireStoreSession();
   let botUsername: string | null = null;
@@ -46,7 +55,31 @@ export async function loadTelegramPageData(): Promise<{
     adminIds: [...telegramAdminIds()],
     webhookUrl: `${appPublicOrigin()}/api/telegram/webhook`,
     botUsername,
+    selfServe: getSelfServeSettings(),
+    recentOrders: listRecentSelfServeOrders(20),
   };
+}
+
+export async function saveSelfServeSettingsAction(
+  input: SelfServeSettings,
+): Promise<{ ok: true; settings: SelfServeSettings } | { ok: false; error: string }> {
+  await requireStoreSession();
+  const addr = String(input.trc20Address || "").trim();
+  if (input.enabled && !addr) {
+    return { ok: false, error: "啟用自助前請先填 TRC20 收款地址" };
+  }
+  if (addr && !/^T[1-9A-HJ-NP-Za-km-z]{33}$/.test(addr)) {
+    return { ok: false, error: "TRC20 地址格式不正確" };
+  }
+  const settings = saveSelfServeSettings({
+    enabled: Boolean(input.enabled),
+    trc20Address: addr,
+    twdUnit: Number(input.twdUnit) || 650,
+    timeoutMinutes: Number(input.timeoutMinutes) || 60,
+    markupPercent: Number(input.markupPercent) || 0,
+  });
+  revalidatePath("/telegram");
+  return { ok: true, settings };
 }
 
 export async function saveTelegramBindingAction(input: {
@@ -76,7 +109,7 @@ export async function registerTelegramWebhookAction(): Promise<
   { ok: true; url: string } | { ok: false; error: string }
 > {
   await requireStoreSession();
-  if (!telegramEnabled()) return { ok: false, error: "尚未設定 TELEGRAM_BOT_TOKEN / TELEGRAM_ADMIN_IDS" };
+  if (!telegramEnabled()) return { ok: false, error: "尚未設定 TELEGRAM_BOT_TOKEN" };
   const url = `${appPublicOrigin()}/api/telegram/webhook`;
   try {
     await tgSetWebhook(url, process.env.TELEGRAM_WEBHOOK_SECRET?.trim() || null);

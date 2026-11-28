@@ -2,6 +2,7 @@ import {
   findEsimsByIds,
   listUnusedTaiwan,
   setEsimPosOrderId,
+  setEsimSellPrices,
   updateManyWithCustomer,
 } from "@/lib/db";
 import { isPosStore, sendShipmentToPos } from "@/lib/pos";
@@ -46,6 +47,10 @@ export async function shipTaiwanFromStock(opts: {
   storeId: number;
   customerName: string;
   qty: number;
+  person?: string;
+  payMethod?: "credit" | "usdt" | "cash";
+  /** 寫回每張卡的 sellPrice（台幣單價），可選 */
+  sellPriceTwd?: number;
 }): Promise<ShipTaiwanResult> {
   const qty = Math.max(1, Math.min(20, Math.floor(opts.qty)));
   const pool = listUnusedTaiwan(opts.storeId, qty + 10);
@@ -62,6 +67,9 @@ export async function shipTaiwanFromStock(opts: {
 
   const ids = kept.slice(0, qty);
   updateManyWithCustomer(ids, "CUSTOMER", opts.customerName.trim(), opts.storeId);
+  if (opts.sellPriceTwd != null && Number.isFinite(opts.sellPriceTwd)) {
+    setEsimSellPrices(ids, opts.sellPriceTwd, opts.storeId);
+  }
   const rows = findEsimsByIds(ids, opts.storeId);
   const shareUrl = signShareUrl(ids, appPublicOrigin());
 
@@ -69,7 +77,10 @@ export async function shipTaiwanFromStock(opts: {
   let posError: string | null = null;
   if (isPosStore(opts.storeId)) {
     try {
-      const r = await sendShipmentToPos(rows, opts.customerName.trim());
+      const r = await sendShipmentToPos(rows, opts.customerName.trim(), {
+        person: opts.person,
+        payMethod: opts.payMethod,
+      });
       posOrderId = r.orderId;
       setEsimPosOrderId(ids, r.orderId);
     } catch (err) {

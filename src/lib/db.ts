@@ -132,6 +132,30 @@ db.exec(`
     "storeId" INTEGER NOT NULL,
     "createdAt" TEXT NOT NULL DEFAULT (datetime('now'))
   );
+  CREATE TABLE IF NOT EXISTS "SelfServeOrder" (
+    "id" TEXT PRIMARY KEY,
+    "chatId" TEXT NOT NULL,
+    "userId" TEXT NOT NULL,
+    "username" TEXT,
+    "storeId" INTEGER NOT NULL,
+    "qty" INTEGER NOT NULL,
+    "twdUnit" REAL NOT NULL,
+    "twdTotal" REAL NOT NULL,
+    "usdtRate" REAL NOT NULL,
+    "usdtAmount" REAL NOT NULL,
+    "status" TEXT NOT NULL DEFAULT 'pending_payment',
+    "txId" TEXT,
+    "esimIds" TEXT,
+    "shareUrl" TEXT,
+    "posOrderId" TEXT,
+    "error" TEXT,
+    "createdAt" TEXT NOT NULL DEFAULT (datetime('now')),
+    "expiresAt" TEXT NOT NULL,
+    "paidAt" TEXT,
+    "shippedAt" TEXT
+  );
+  CREATE INDEX IF NOT EXISTS "SelfServeOrder_status_idx" ON "SelfServeOrder" ("status");
+  CREATE INDEX IF NOT EXISTS "SelfServeOrder_usdt_idx" ON "SelfServeOrder" ("usdtAmount");
 `);
 
 // Migration: add qrPath column if it does not exist yet
@@ -305,6 +329,18 @@ export function updateEsimRow(data: {
       ${where}`,
   );
   stmt.run(data);
+}
+
+export function setEsimSellPrices(ids: number[], sellPrice: number, storeId?: number): void {
+  if (!ids.length) return;
+  const placeholders = ids.map(() => "?").join(",");
+  const params: unknown[] = [sellPrice, ...ids];
+  let sql = `UPDATE "Esim" SET "sellPrice" = ?, "updatedAt" = datetime('now') WHERE "id" IN (${placeholders})`;
+  if (storeId != null) {
+    sql += ` AND "storeId" = ?`;
+    params.push(storeId);
+  }
+  db.prepare(sql).run(...params);
 }
 
 export function deleteEsimRow(id: number, storeId?: number): void {
@@ -576,4 +612,177 @@ export function listUnusedTaiwan(storeId: number, limit: number): EsimRow[] {
   return rows
     .filter((r) => /台灣|臺灣|taiwan/i.test(r.country ?? ""))
     .slice(0, Math.max(0, limit));
+}
+
+export type SelfServeOrderStatus =
+  | "pending_payment"
+  | "paid"
+  | "shipping"
+  | "shipped"
+  | "expired"
+  | "failed";
+
+export type SelfServeOrderRow = {
+  id: string;
+  chatId: string;
+  userId: string;
+  username: string | null;
+  storeId: number;
+  qty: number;
+  twdUnit: number;
+  twdTotal: number;
+  usdtRate: number;
+  usdtAmount: number;
+  status: SelfServeOrderStatus;
+  txId: string | null;
+  esimIds: string | null;
+  shareUrl: string | null;
+  posOrderId: string | null;
+  error: string | null;
+  createdAt: string;
+  expiresAt: string;
+  paidAt: string | null;
+  shippedAt: string | null;
+};
+
+export function createSelfServeOrder(data: {
+  id: string;
+  chatId: string;
+  userId: string;
+  username?: string | null;
+  storeId: number;
+  qty: number;
+  twdUnit: number;
+  twdTotal: number;
+  usdtRate: number;
+  usdtAmount: number;
+  expiresAt: string;
+}): void {
+  db.prepare(
+    `INSERT INTO "SelfServeOrder" (
+      "id","chatId","userId","username","storeId","qty","twdUnit","twdTotal","usdtRate","usdtAmount",
+      "status","expiresAt","createdAt"
+    ) VALUES (
+      @id, @chatId, @userId, @username, @storeId, @qty, @twdUnit, @twdTotal, @usdtRate, @usdtAmount,
+      'pending_payment', @expiresAt, datetime('now')
+    )`,
+  ).run({
+    ...data,
+    username: data.username ?? null,
+  });
+}
+
+export function findSelfServeOrder(id: string): SelfServeOrderRow | undefined {
+  return db
+    .prepare<[string], SelfServeOrderRow>(`SELECT * FROM "SelfServeOrder" WHERE "id" = ?`)
+    .get(id);
+}
+
+export function listPendingSelfServeOrders(): SelfServeOrderRow[] {
+  return db
+    .prepare<unknown[], SelfServeOrderRow>(
+      `SELECT * FROM "SelfServeOrder"
+       WHERE "status" = 'pending_payment'
+       ORDER BY datetime("createdAt") ASC`,
+    )
+    .all();
+}
+
+export function listRecentSelfServeOrders(limit = 30): SelfServeOrderRow[] {
+  return db
+    .prepare<[number], SelfServeOrderRow>(
+      `SELECT * FROM "SelfServeOrder" ORDER BY datetime("createdAt") DESC LIMIT ?`,
+    )
+    .all(limit);
+}
+
+/** 進行中／剛付完尚未出完的訂單佔用的 USDT 金額（避免撞額） */
+export function isSelfServeUsdtAmountTaken(amount: number, excludeId?: string): boolean {
+  const row = db
+    .prepare<[number, string], { id: string }>(
+      `SELECT "id" FROM "SelfServeOrder"
+       WHERE "usdtAmount" = ?
+         AND "status" IN ('pending_payment','paid','shipping')
+         AND "id" != ?
+       LIMIT 1`,
+    )
+    .get(amount, excludeId || "");
+  return Boolean(row);
+}
+
+export function isSelfServeTxUsed(txId: string): boolean {
+  const row = db
+    .prepare<[string], { id: string }>(
+      `SELECT "id" FROM "SelfServeOrder" WHERE "txId" = ? LIMIT 1`,
+    )
+    .get(txId);
+  return Boolean(row);
+}
+
+export function updateSelfServeOrder(
+  id: string,
+  patch: Partial<{
+    status: SelfServeOrderStatus;
+    txId: string | null;
+    esimIds: string | null;
+    shareUrl: string | null;
+    posOrderId: string | null;
+    error: string | null;
+    paidAt: string | null;
+    shippedAt: string | null;
+  }>,
+): void {
+  const fields: string[] = [];
+  const values: unknown[] = [];
+  for (const [k, v] of Object.entries(patch)) {
+    if (v === undefined) continue;
+    fields.push(`"${k}" = ?`);
+    values.push(v);
+  }
+  if (!fields.length) return;
+  values.push(id);
+  db.prepare(`UPDATE "SelfServeOrder" SET ${fields.join(", ")} WHERE "id" = ?`).run(...values);
+}
+
+/** 把過期未付訂單標成 expired；回傳被標的列 */
+export function expireStaleSelfServeOrders(): SelfServeOrderRow[] {
+  const stale = db
+    .prepare<unknown[], SelfServeOrderRow>(
+      `SELECT * FROM "SelfServeOrder"
+       WHERE "status" = 'pending_payment'
+         AND datetime("expiresAt") < datetime('now')`,
+    )
+    .all();
+  if (!stale.length) return [];
+  db.prepare(
+    `UPDATE "SelfServeOrder"
+     SET "status" = 'expired'
+     WHERE "status" = 'pending_payment'
+       AND datetime("expiresAt") < datetime('now')`,
+  ).run();
+  return stale;
+}
+
+/** CAS：pending_payment → paid（綁 tx），成功回 true */
+export function markSelfServePaid(id: string, txId: string): boolean {
+  const r = db
+    .prepare(
+      `UPDATE "SelfServeOrder"
+       SET "status" = 'paid', "txId" = ?, "paidAt" = datetime('now')
+       WHERE "id" = ? AND "status" = 'pending_payment'`,
+    )
+    .run(txId, id);
+  return r.changes > 0;
+}
+
+/** CAS：paid → shipping */
+export function markSelfServeShipping(id: string): boolean {
+  const r = db
+    .prepare(
+      `UPDATE "SelfServeOrder"
+       SET "status" = 'shipping'
+       WHERE "id" = ? AND "status" = 'paid'`,
+    )
+    .run(id);
+  return r.changes > 0;
 }
