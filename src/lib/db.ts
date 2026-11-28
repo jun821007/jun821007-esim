@@ -115,6 +115,23 @@ db.exec(`
     "key" TEXT PRIMARY KEY,
     "value" TEXT NOT NULL
   );
+  CREATE TABLE IF NOT EXISTS "TelegramChat" (
+    "chatId" TEXT PRIMARY KEY,
+    "title" TEXT,
+    "customerName" TEXT,
+    "enabled" INTEGER NOT NULL DEFAULT 1,
+    "createdAt" TEXT NOT NULL DEFAULT (datetime('now')),
+    "updatedAt" TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+  CREATE TABLE IF NOT EXISTS "TelegramPending" (
+    "id" TEXT PRIMARY KEY,
+    "chatId" TEXT NOT NULL,
+    "userId" TEXT NOT NULL,
+    "qty" INTEGER NOT NULL,
+    "customerName" TEXT NOT NULL,
+    "storeId" INTEGER NOT NULL,
+    "createdAt" TEXT NOT NULL DEFAULT (datetime('now'))
+  );
 `);
 
 // Migration: add qrPath column if it does not exist yet
@@ -422,4 +439,141 @@ export function getLatestAgreedConsentByEsimIds(
   }
 
   return result;
+}
+
+export type TelegramChatRow = {
+  chatId: string;
+  title: string | null;
+  customerName: string | null;
+  enabled: number;
+  createdAt: string;
+  updatedAt: string;
+};
+
+export type TelegramPendingRow = {
+  id: string;
+  chatId: string;
+  userId: string;
+  qty: number;
+  customerName: string;
+  storeId: number;
+  createdAt: string;
+};
+
+export function upsertTelegramChat(data: {
+  chatId: string;
+  title?: string | null;
+  customerName?: string | null;
+  enabled?: boolean;
+}): void {
+  const existing = findTelegramChat(data.chatId);
+  if (!existing) {
+    db.prepare(
+      `INSERT INTO "TelegramChat" ("chatId","title","customerName","enabled","createdAt","updatedAt")
+       VALUES (?, ?, ?, ?, datetime('now'), datetime('now'))`,
+    ).run(
+      data.chatId,
+      data.title ?? null,
+      data.customerName ?? null,
+      data.enabled === false ? 0 : 1,
+    );
+    return;
+  }
+  db.prepare(
+    `UPDATE "TelegramChat"
+     SET "title" = COALESCE(?, "title"),
+         "customerName" = COALESCE(?, "customerName"),
+         "enabled" = COALESCE(?, "enabled"),
+         "updatedAt" = datetime('now')
+     WHERE "chatId" = ?`,
+  ).run(
+    data.title ?? null,
+    data.customerName === undefined ? null : data.customerName,
+    data.enabled === undefined ? null : data.enabled ? 1 : 0,
+    data.chatId,
+  );
+}
+
+/** 後台專用：可清空客戶名稱 */
+export function saveTelegramChatBinding(
+  chatId: string,
+  customerName: string | null,
+  enabled: boolean,
+  title?: string | null,
+): void {
+  const existing = findTelegramChat(chatId);
+  if (!existing) {
+    db.prepare(
+      `INSERT INTO "TelegramChat" ("chatId","title","customerName","enabled","createdAt","updatedAt")
+       VALUES (?, ?, ?, ?, datetime('now'), datetime('now'))`,
+    ).run(chatId, title ?? null, customerName, enabled ? 1 : 0);
+    return;
+  }
+  db.prepare(
+    `UPDATE "TelegramChat"
+     SET "title" = COALESCE(?, "title"),
+         "customerName" = ?,
+         "enabled" = ?,
+         "updatedAt" = datetime('now')
+     WHERE "chatId" = ?`,
+  ).run(title ?? null, customerName, enabled ? 1 : 0, chatId);
+}
+
+export function findTelegramChat(chatId: string): TelegramChatRow | undefined {
+  return db
+    .prepare<[string], TelegramChatRow>(`SELECT * FROM "TelegramChat" WHERE "chatId" = ?`)
+    .get(chatId);
+}
+
+export function listTelegramChats(): TelegramChatRow[] {
+  return db
+    .prepare<unknown[], TelegramChatRow>(
+      `SELECT * FROM "TelegramChat" ORDER BY datetime("updatedAt") DESC`,
+    )
+    .all();
+}
+
+export function deleteTelegramChat(chatId: string): void {
+  db.prepare(`DELETE FROM "TelegramChat" WHERE "chatId" = ?`).run(chatId);
+  db.prepare(`DELETE FROM "TelegramPending" WHERE "chatId" = ?`).run(chatId);
+}
+
+export function createTelegramPending(data: {
+  id: string;
+  chatId: string;
+  userId: string;
+  qty: number;
+  customerName: string;
+  storeId: number;
+}): void {
+  db.prepare(`DELETE FROM "TelegramPending" WHERE datetime("createdAt") < datetime('now', '-30 minutes')`).run();
+  db.prepare(
+    `INSERT INTO "TelegramPending" ("id","chatId","userId","qty","customerName","storeId","createdAt")
+     VALUES (@id, @chatId, @userId, @qty, @customerName, @storeId, datetime('now'))`,
+  ).run(data);
+}
+
+export function findTelegramPending(id: string): TelegramPendingRow | undefined {
+  return db
+    .prepare<[string], TelegramPendingRow>(`SELECT * FROM "TelegramPending" WHERE "id" = ?`)
+    .get(id);
+}
+
+export function deleteTelegramPending(id: string): void {
+  db.prepare(`DELETE FROM "TelegramPending" WHERE "id" = ?`).run(id);
+}
+
+/** 未使用且國家為台灣的卡，依 id 由舊到新 */
+export function listUnusedTaiwan(storeId: number, limit: number): EsimRow[] {
+  const rows = db
+    .prepare<[number, number], EsimRow>(
+      `SELECT * FROM "Esim"
+       WHERE "status" = 'UNUSED'
+         AND ("storeId" = ? OR ("storeId" IS NULL AND ? = 1))
+       ORDER BY "id" ASC`,
+    )
+    .all(storeId, storeId);
+  return rows
+    .filter((r) => /台灣|臺灣|taiwan/i.test(r.country ?? ""))
+    .slice(0, Math.max(0, limit));
 }
