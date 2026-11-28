@@ -56,7 +56,7 @@ export default async function HistoryPage() {
               eSIM 歷史流水
             </h1>
             <p className="mt-1 text-sm text-zinc-500">
-              同一個人分組、可收折，可再次開啟或複製分享連結。
+              同一個人分組、可收折。先勾選要分享的卡，再複製或開啟連結。
             </p>
           </div>
           <Link

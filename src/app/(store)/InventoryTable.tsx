@@ -301,6 +301,11 @@ export default function InventoryTable({
                               window.alert("請填客戶／同行名稱，POS 要用這個名字掛帳");
                               return;
                             }
+                            // 先在使用者手勢內複製（iOS 較穩）；步驟二的複製按鈕留作備援
+                            let copied = false;
+                            if (pendingStatus !== "VOID" && fullShareUrl) {
+                              copied = await copyToClipboard(fullShareUrl);
+                            }
                             if (pendingStatus !== "VOID") {
                               setShipChecking(true);
                               const check = await checkHk3BeforeShip(Array.from(selectedIds)).catch(
@@ -325,6 +330,19 @@ export default function InventoryTable({
                             }
                             pendingStep2Ref.current = true;
                             setMarkModalStep(2);
+                            if (pendingStatus !== "VOID") {
+                              if (copied) {
+                                setCopySuccess(true);
+                                setTimeout(() => setCopySuccess(false), 2000);
+                              } else if (fullShareUrl) {
+                                copyToClipboard(fullShareUrl).then((ok) => {
+                                  if (ok) {
+                                    setCopySuccess(true);
+                                    setTimeout(() => setCopySuccess(false), 2000);
+                                  }
+                                });
+                              }
+                            }
                           }}
                           className="flex-1 rounded-full bg-zinc-900 px-4 py-2 text-xs font-medium text-white hover:bg-zinc-800 disabled:opacity-60"
                         >
@@ -336,6 +354,11 @@ export default function InventoryTable({
                     <>
                       <p className="text-sm font-medium text-zinc-800">
                         步驟二：分享連結
+                        {copySuccess ? (
+                          <span className="ml-2 text-xs font-normal text-emerald-600">已自動複製</span>
+                        ) : (
+                          <span className="ml-2 text-xs font-normal text-zinc-500">若沒貼上，再按一次複製</span>
+                        )}
                       </p>
                       <div className="flex flex-wrap items-center gap-2 rounded-lg bg-zinc-50 px-3 py-2">
                         <span className="truncate text-xs text-zinc-700">

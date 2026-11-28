@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import type { EsimRow, ShareConsentSummary } from "@/lib/db";
 import { pushShipmentToPos } from "../posActions";
 import RevertButton, { type RevertResult } from "./RevertButton";
@@ -51,13 +51,19 @@ function copyToClipboard(text: string): Promise<boolean> {
   return Promise.resolve(ok);
 }
 
+async function signShareUrl(ids: number[]): Promise<string> {
+  const res = await fetch(`/api/share/sign?ids=${encodeURIComponent(ids.join(","))}`);
+  if (!res.ok) throw new Error("sign failed");
+  const data = await res.json();
+  return data.url ?? "";
+}
+
 export default function HistoryGroups({
   history,
   consentByEsimId,
   revertAction,
   posEnabled = false,
 }: HistoryGroupsProps) {
-  // 同一個人（customerName）分組，未填的放「未填名稱」
   const list = Array.isArray(history) ? [...history] : [];
   list.sort((a, b) => (b.updatedAt || "").localeCompare(a.updatedAt || ""));
   const groups = list.reduce<Record<string, EsimRow[]>>((acc, esim) => {
@@ -92,13 +98,11 @@ export default function HistoryGroups({
       {groupKeys.map((key) => {
         const items = Array.isArray(groups[key]) ? [...groups[key]] : [];
         items.sort((a, b) => (b.updatedAt || "").localeCompare(a.updatedAt || ""));
-        const ids = items.map((e) => e.id).join(",");
         return (
           <GroupSection
             key={key}
             title={key}
             items={items}
-            ids={ids}
             consentByEsimId={consentByEsimId}
             revertAction={revertAction}
             posEnabled={posEnabled}
@@ -112,35 +116,94 @@ export default function HistoryGroups({
 function GroupSection({
   title,
   items,
-  ids,
   consentByEsimId,
   revertAction,
   posEnabled,
 }: {
   title: string;
   items: EsimRow[];
-  ids: string;
   consentByEsimId: Record<number, ShareConsentSummary>;
   revertAction: (id: number) => Promise<RevertResult>;
   posEnabled: boolean;
 }) {
   const [open, setOpen] = useState(true);
   const [posSending, setPosSending] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<Set<number>>(new Set());
+  const [copySuccess, setCopySuccess] = useState(false);
+  const [shareBusy, setShareBusy] = useState(false);
   const unsentToPos = posEnabled
     ? items.filter(
         (e) => (e.status === "CUSTOMER" || e.status === "PEER") && e.customerName && !e.posOrderId,
       )
     : [];
-  const [copySuccess, setCopySuccess] = useState(false);
-  const [fullShareUrl, setFullShareUrl] = useState("");
 
-  useEffect(() => {
-    if (!ids) return;
-    fetch(`/api/share/sign?ids=${encodeURIComponent(ids)}`)
-      .then((r) => (r.ok ? r.json() : Promise.reject(new Error("sign failed"))))
-      .then((data) => setFullShareUrl(data.url ?? ""))
-      .catch(() => setFullShareUrl(""));
-  }, [ids]);
+  const allSelected = items.length > 0 && selectedIds.size === items.length;
+
+  const toggleSelect = (id: number) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const toggleSelectAll = () => {
+    if (allSelected) setSelectedIds(new Set());
+    else setSelectedIds(new Set(items.map((e) => e.id)));
+  };
+
+  const requireSelection = () => {
+    if (selectedIds.size === 0) {
+      window.alert("請先勾選要分享的卡");
+      return false;
+    }
+    return true;
+  };
+
+  const selectedList = () => Array.from(selectedIds);
+
+  const handleCopy = async (e: React.MouseEvent) => {
+    e.stopPropagation();
+    if (!requireSelection()) return;
+    setShareBusy(true);
+    try {
+      const url = await signShareUrl(selectedList());
+      if (!url) {
+        window.alert("分享連結產生失敗，請再試一次");
+        return;
+      }
+      const ok = await copyToClipboard(url);
+      if (ok) {
+        setCopySuccess(true);
+        setTimeout(() => setCopySuccess(false), 2000);
+      } else {
+        window.alert("複製失敗，請手動複製：\n" + url);
+      }
+    } catch {
+      window.alert("分享連結產生失敗，請再試一次");
+    } finally {
+      setShareBusy(false);
+    }
+  };
+
+  const handleOpen = async (e: React.MouseEvent) => {
+    e.stopPropagation();
+    if (!requireSelection()) return;
+    setShareBusy(true);
+    try {
+      const url = await signShareUrl(selectedList());
+      if (!url) {
+        window.alert("分享連結產生失敗，請再試一次");
+        return;
+      }
+      window.open(url, "_blank", "noopener,noreferrer");
+    } catch {
+      window.alert("分享連結產生失敗，請再試一次");
+    } finally {
+      setShareBusy(false);
+    }
+  };
 
   return (
     <div className="overflow-hidden rounded-2xl border border-zinc-200 bg-white shadow-sm">
@@ -152,46 +215,30 @@ function GroupSection({
           <span className="text-sm font-medium text-zinc-800">{title}</span>
           <span className="text-xs text-zinc-500">
             共 {items.length} 筆
+            {selectedIds.size > 0 ? `・已勾 ${selectedIds.size}` : ""}
           </span>
           {open && (
-            <a
-              href={fullShareUrl || "#"}
-              target="_blank"
-              rel="noreferrer"
-              className="rounded-full bg-sky-600 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-sky-700"
-              onClick={(e) => {
-                e.stopPropagation();
-                if (!fullShareUrl) {
-                  e.preventDefault();
-                }
-              }}
+            <button
+              type="button"
+              disabled={shareBusy}
+              className="rounded-full bg-sky-600 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-sky-700 disabled:opacity-60"
+              onClick={handleOpen}
             >
               開啟分享連結
-            </a>
+            </button>
           )}
           {open && (
             <button
               type="button"
-              className={`rounded-full px-2.5 py-1 text-[11px] font-medium transition-colors ${
+              disabled={shareBusy}
+              className={`rounded-full px-2.5 py-1 text-[11px] font-medium transition-colors disabled:opacity-60 ${
                 copySuccess
                   ? "bg-emerald-600 text-white"
                   : "border border-zinc-300 bg-white text-zinc-700 hover:bg-zinc-50"
               }`}
-              onClick={(e) => {
-                e.stopPropagation();
-                if (!fullShareUrl) {
-                  window.alert("分享連結產生中，請稍後再試");
-                  return;
-                }
-                copyToClipboard(fullShareUrl).then((ok) => {
-                  if (ok) {
-                    setCopySuccess(true);
-                    setTimeout(() => setCopySuccess(false), 2000);
-                  }
-                });
-              }}
+              onClick={handleCopy}
             >
-              {copySuccess ? "✓ 已複製" : "複製連結"}
+              {copySuccess ? "✓ 已複製" : shareBusy ? "處理中…" : "複製連結"}
             </button>
           )}
           {unsentToPos.length > 0 && (
@@ -220,6 +267,14 @@ function GroupSection({
             <table className="min-w-full text-left text-xs">
               <thead className="sticky top-0 bg-zinc-50 text-[11px] uppercase tracking-wide text-zinc-500">
                 <tr>
+                  <th className="px-3 py-2">
+                    <input
+                      type="checkbox"
+                      checked={allSelected}
+                      onChange={toggleSelectAll}
+                      aria-label="全選"
+                    />
+                  </th>
                   <th className="px-3 py-2 font-medium">ID</th>
                   <th className="px-3 py-2 font-medium">方案</th>
                   <th className="px-3 py-2 font-medium">狀態</th>
@@ -230,6 +285,14 @@ function GroupSection({
               <tbody className="divide-y divide-zinc-100 text-[11px]">
                 {items.map((esim) => (
                   <tr key={esim.id} className="align-top">
+                    <td className="px-3 py-3">
+                      <input
+                        type="checkbox"
+                        checked={selectedIds.has(esim.id)}
+                        onChange={() => toggleSelect(esim.id)}
+                        aria-label={`選取 #${esim.id}`}
+                      />
+                    </td>
                     <td className="whitespace-nowrap px-3 py-3 text-zinc-500">
                       #{esim.id}
                     </td>
